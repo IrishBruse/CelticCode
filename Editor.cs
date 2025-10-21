@@ -4,154 +4,131 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using System.Threading;
+using CelticCode.Api;
 
-/// <summary>
-/// A simple terminal-based text editor written in C#.
-/// </summary>
-public class Editor
+public class Editor : IEditorActions
 {
-    // --- Editor State ---
-    private List<string> _lines;
-    private string _filePath;
-    private int _cursorX;
-    private int _cursorY;
-    private int _topRow; // The first row of the file being displayed on screen
-    private bool _isRunning;
-    private string _statusMessage;
-    private DateTime _statusMessageTimestamp;
+    private List<string> lines;
+    private string? filePath;
+    private int cursorX;
+    private int cursorY;
+    private int topRow;
+    private bool isRunning;
+    private InputManager inputManager;
+    private Thread? inputThread;
+    private volatile bool shutdownRequested;
+    public event Action<ConsoleKeyInfo>? OnInputReceived;
+    private readonly IRenderer renderer;
 
-    /// <summary>
-    /// Initializes a new instance of the Editor.
-    /// </summary>
+    private const string EnableWordWrap = "\x1b[?7h";
+    private const string DisableWordWrap = "\x1b[?7l";
+
     public Editor()
     {
-        _lines = new List<string> { "" };
-        _filePath = null;
-        _cursorX = 0;
-        _cursorY = 0;
-        _topRow = 0;
-        _isRunning = true;
-        _statusMessage = "Ctrl+S to Save | Ctrl+Q to Quit";
+        lines = [""];
+        filePath = null;
+        cursorX = 0;
+        cursorY = 0;
+        topRow = 0;
+        isRunning = true;
+
+        inputManager = new InputManager(this);
+        inputThread = null;
+        shutdownRequested = false;
+        renderer = new ConsoleRenderer();
+
+        File.WriteAllText("console.log", "");
+
+        // Disable word wrap globally for the session
+        Console.Write(DisableWordWrap);
+        Console.Write("\x1b[?4l");
+        Console.Write("\x1b[?1010l");
+        Console.Write("\x1b[?1011l");
     }
 
-    /// <summary>
-    /// Opens a file and loads its content into the editor buffer.
-    /// </summary>
-    /// <param name="filePath">The path to the file to open.</param>
     public void OpenFile(string filePath)
     {
         try
         {
-            _filePath = Path.GetFullPath(filePath);
-            if (File.Exists(_filePath))
+            this.filePath = Path.GetFullPath(filePath);
+            if (File.Exists(this.filePath))
             {
-                _lines = File.ReadAllLines(_filePath).ToList();
-                // Ensure there's at least one empty line if the file is empty
-                if (_lines.Count == 0)
+                lines = File.ReadAllLines(this.filePath).ToList();
+                if (lines.Count == 0)
                 {
-                    _lines.Add("");
+                    lines.Add("");
                 }
-            }
-            else
-            {
-                SetStatusMessage($"New file: {_filePath}");
             }
         }
         catch (Exception e)
         {
-            SetStatusMessage($"Error opening file: {e.Message}");
-            // Let it run as an untitled new file
+            renderer.DrawText(e.ToString(), 0, 0);
         }
     }
 
-    /// <summary>
-    /// The main loop of the editor.
-    /// </summary>
     public void Run()
     {
-        Console.Clear();
-        while (_isRunning)
+        renderer.Clear();
+        OnInputReceived += key =>
         {
-            Render();
-            ProcessInput();
-        }
-        Console.Clear();
-        Console.WriteLine("Editor closed.");
-    }
+            try
+            {
+                inputManager.ProcessInput(key);
+                Render();
+            }
+            catch (Exception ex)
+            {
+                renderer.DrawText($"Input error: {ex.Message}", 0, 0);
+            }
+        };
 
-    /// <summary>
-    /// Processes user input from the keyboard.
-    /// </summary>
-    private void ProcessInput()
-    {
-        var keyInfo = Console.ReadKey(true);
-        switch (keyInfo.Key)
+        inputThread = new Thread(() =>
         {
-            // --- Control Keys ---
-            case ConsoleKey.Q when keyInfo.Modifiers == ConsoleModifiers.Control:
-                _isRunning = false;
-                break;
-            case ConsoleKey.S when keyInfo.Modifiers == ConsoleModifiers.Control:
-                SaveFile();
-                break;
-
-            // --- Cursor Movement ---
-            case ConsoleKey.UpArrow:
-                MoveCursor(0, -1);
-                break;
-            case ConsoleKey.DownArrow:
-                MoveCursor(0, 1);
-                break;
-            case ConsoleKey.LeftArrow:
-                MoveCursor(-1, 0);
-                break;
-            case ConsoleKey.RightArrow:
-                MoveCursor(1, 0);
-                break;
-            case ConsoleKey.Home:
-                _cursorX = 0;
-                break;
-            case ConsoleKey.End:
-                if (_cursorY < _lines.Count)
-                    _cursorX = _lines[_cursorY].Length;
-                break;
-            case ConsoleKey.PageUp:
-                _cursorY = _topRow;
-                for (int i = 0; i < Console.WindowHeight - 2; i++) MoveCursor(0, -1);
-                break;
-            case ConsoleKey.PageDown:
-                _cursorY = _topRow + Console.WindowHeight - 2;
-                if (_cursorY >= _lines.Count) _cursorY = _lines.Count - 1;
-                for (int i = 0; i < Console.WindowHeight - 2; i++) MoveCursor(0, 1);
-                break;
-
-            // --- Text Editing ---
-            case ConsoleKey.Enter:
-                InsertNewLine();
-                break;
-            case ConsoleKey.Backspace:
-                HandleBackspace();
-                break;
-            case ConsoleKey.Delete:
-                HandleDelete();
-                break;
-            case ConsoleKey.Tab:
-                for (int i = 0; i < 4; i++) InsertChar(' ');
-                break;
-
-            // --- Default Character Input ---
-            default:
-                if (!char.IsControl(keyInfo.KeyChar))
+            while (!shutdownRequested && isRunning)
+            {
+                try
                 {
-                    InsertChar(keyInfo.KeyChar);
+                    ConsoleKeyInfo keyInfo = Console.ReadKey(true);
+                    OnInputReceived?.Invoke(keyInfo);
                 }
-                break;
+                catch (Exception)
+                {
+                    break;
+                }
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "EditorInputThread"
+        };
+
+        inputThread.Start();
+
+        LinuxConsoleResize.Resized += () =>
+        {
+            renderer.Clear();
+            Render();
+        };
+        LinuxConsoleResize.StartWatching();
+
+        while (isRunning)
+        {
+            Thread.Sleep(1000);
         }
+
+        shutdownRequested = true;
+        if (inputThread != null)
+        {
+            _ = inputThread.Join(500);
+        }
+
+        renderer.Clear();
+        Console.Write(EnableWordWrap);
+        renderer.DrawText("Editor closed.", 0, 0);
     }
 
-    /// <summary>
-    /// Renders the entire editor screen, including text buffer and status bar.
-    /// </summary>
     private void Render()
     {
         Console.CursorVisible = false;
@@ -159,199 +136,146 @@ public class Editor
 
         Scroll();
 
-        var buffer = new System.Text.StringBuilder();
+        int a = topRow;
+        int b = topRow + Console.WindowHeight;
 
-        for (int y = 0; y < Console.WindowHeight - 1; y++)
-        {
-            int fileRow = _topRow + y;
-            if (fileRow < _lines.Count)
-            {
-                buffer.Append(_lines[fileRow].PadRight(Console.WindowWidth));
-            }
-            else
-            {
-                // Draw tilde for lines not part of the file
-                buffer.Append('~');
-                buffer.Append(' ', Console.WindowWidth - 1);
-            }
-        }
+        Log(Console.WindowHeight);
 
-        RenderStatusBar(buffer);
-
-        Console.Write(buffer.ToString());
-        Console.SetCursorPosition(_cursorX, _cursorY - _topRow);
+        renderer.DrawLines(lines[a..b].ToArray());
+        Console.SetCursorPosition(cursorX, cursorY - topRow);
         Console.CursorVisible = true;
     }
 
-    /// <summary>
-    /// Renders the status bar at the bottom of the screen.
-    /// </summary>
-    private void RenderStatusBar(System.Text.StringBuilder buffer)
+    private void RenderStatusBar(StringBuilder buffer)
     {
-        if ((DateTime.Now - _statusMessageTimestamp).TotalSeconds > 5)
-        {
-            _statusMessage = "Ctrl+S to Save | Ctrl+Q to Quit";
-        }
+        string position = $"Ln {cursorY + 1}, Col {cursorX + 1}";
 
-        string fileName = _filePath == null ? "[No Name]" : Path.GetFileName(_filePath);
-        string position = $"Ln {_cursorY + 1}, Col {_cursorX + 1}";
-
-        string status = _statusMessage.PadRight(Console.WindowWidth - fileName.Length - position.Length - 2);
-
-        buffer.Append("\u001b[7m"); // Invert colors
-        buffer.Append(fileName);
-        buffer.Append(status);
-        buffer.Append(position);
-        buffer.Append(" \u001b[0m"); // Reset colors
+        _ = buffer.Append("\u001b[7m");
+        _ = buffer.Append(position);
+        _ = buffer.Append(" \u001b[0m");
     }
 
-    /// <summary>
-    /// Moves the cursor, handling wrapping and boundaries.
-    /// </summary>
-    private void MoveCursor(int dx, int dy)
+    public void MoveCursor(int dx, int dy)
     {
-        int newY = _cursorY + dy;
-        int newX = _cursorX + dx;
+        int newY = cursorY + dy;
+        int newX = cursorX + dx;
 
-        // Vertical movement
-        if (newY >= 0 && newY < _lines.Count)
+        if (newY >= 0 && newY < lines.Count)
         {
-            _cursorY = newY;
+            cursorY = newY;
         }
 
-        // Horizontal movement
-        string currentLine = _lines[_cursorY];
+        string currentLine = lines[cursorY];
         if (newX >= 0 && newX <= currentLine.Length)
         {
-            _cursorX = newX;
+            cursorX = newX;
         }
-        else if (newX < 0 && _cursorY > 0) // Wrap to previous line
+        else if (newX < 0 && cursorY > 0)
         {
-            _cursorY--;
-            _cursorX = _lines[_cursorY].Length;
+            cursorY--;
+            cursorX = lines[cursorY].Length;
         }
-        else if (newX > currentLine.Length && _cursorY < _lines.Count - 1) // Wrap to next line
+        else if (newX > currentLine.Length && cursorY < lines.Count - 1)
         {
-            _cursorY++;
-            _cursorX = 0;
+            cursorY++;
+            cursorX = 0;
         }
 
-        // Ensure cursor doesn't go past the end of the current line after vertical move
-        if (_cursorX > _lines[_cursorY].Length)
+        if (cursorX > lines[cursorY].Length)
         {
-            _cursorX = _lines[_cursorY].Length;
+            cursorX = lines[cursorY].Length;
+        }
+
+        Scroll();
+    }
+
+    public void Scroll()
+    {
+        if (cursorY < topRow)
+        {
+            topRow = cursorY;
+        }
+        if (cursorY >= topRow + Console.WindowHeight - 1)
+        {
+            topRow = cursorY - Console.WindowHeight + 2;
         }
     }
 
-    /// <summary>
-    /// Adjusts the viewport (_topRow) if the cursor moves off-screen.
-    /// </summary>
-    private void Scroll()
+    public void InsertChar(char c)
     {
-        if (_cursorY < _topRow)
+        if (cursorY < lines.Count)
         {
-            _topRow = _cursorY;
-        }
-        if (_cursorY >= _topRow + Console.WindowHeight - 1)
-        {
-            _topRow = _cursorY - Console.WindowHeight + 2;
+            lines[cursorY] = lines[cursorY].Insert(cursorX, c.ToString());
+            cursorX++;
         }
     }
 
-    /// <summary>
-    /// Inserts a character at the cursor position.
-    /// </summary>
-    private void InsertChar(char c)
+    public void InsertNewLine()
     {
-        if (_cursorY < _lines.Count)
+        if (cursorY < lines.Count)
         {
-            _lines[_cursorY] = _lines[_cursorY].Insert(_cursorX, c.ToString());
-            _cursorX++;
+            string currentLine = lines[cursorY];
+            string textAfterCursor = currentLine[cursorX..];
+            lines[cursorY] = currentLine[..cursorX];
+            lines.Insert(cursorY + 1, textAfterCursor);
+            cursorY++;
+            cursorX = 0;
         }
     }
 
-    /// <summary>
-    /// Inserts a new line at the cursor position.
-    /// </summary>
-    private void InsertNewLine()
+    public void HandleBackspace()
     {
-        if (_cursorY < _lines.Count)
+        if (cursorX > 0)
         {
-            string currentLine = _lines[_cursorY];
-            string textAfterCursor = currentLine.Substring(_cursorX);
-            _lines[_cursorY] = currentLine.Substring(0, _cursorX);
-            _lines.Insert(_cursorY + 1, textAfterCursor);
-            _cursorY++;
-            _cursorX = 0;
+            lines[cursorY] = lines[cursorY].Remove(cursorX - 1, 1);
+            cursorX--;
+        }
+        else if (cursorY > 0)
+        {
+            string currentLine = lines[cursorY];
+            lines.RemoveAt(cursorY);
+            cursorY--;
+            cursorX = lines[cursorY].Length;
+            lines[cursorY] += currentLine;
         }
     }
 
-    /// <summary>
-    /// Handles the Backspace key press.
-    /// </summary>
-    private void HandleBackspace()
+    public void HandleDelete()
     {
-        if (_cursorX > 0)
+        if (cursorX < lines[cursorY].Length)
         {
-            _lines[_cursorY] = _lines[_cursorY].Remove(_cursorX - 1, 1);
-            _cursorX--;
+            lines[cursorY] = lines[cursorY].Remove(cursorX, 1);
         }
-        else if (_cursorY > 0) // At the start of a line
+        else if (cursorY < lines.Count - 1)
         {
-            string currentLine = _lines[_cursorY];
-            _lines.RemoveAt(_cursorY);
-            _cursorY--;
-            _cursorX = _lines[_cursorY].Length;
-            _lines[_cursorY] += currentLine;
+            lines[cursorY] += lines[cursorY + 1];
+            lines.RemoveAt(cursorY + 1);
         }
     }
 
-    /// <summary>
-    /// Handles the Delete key press.
-    /// </summary>
-    private void HandleDelete()
+    public void SaveFile()
     {
-        if (_cursorX < _lines[_cursorY].Length)
+        if (filePath == null)
         {
-            _lines[_cursorY] = _lines[_cursorY].Remove(_cursorX, 1);
-        }
-        else if (_cursorY < _lines.Count - 1) // At the end of a line
-        {
-            _lines[_cursorY] += _lines[_cursorY + 1];
-            _lines.RemoveAt(_cursorY + 1);
-        }
-    }
-
-    /// <summary>
-    /// Saves the current buffer to the file.
-    /// </summary>
-    private void SaveFile()
-    {
-        if (_filePath == null)
-        {
-            // In a real editor, you'd prompt for a filename here.
-            // For simplicity, we'll just report an error.
-            SetStatusMessage("Cannot save, no file path specified.");
             return;
         }
 
         try
         {
-            File.WriteAllLines(_filePath, _lines);
-            SetStatusMessage($"Saved {_lines.Count} lines to {_filePath}");
+            File.WriteAllLines(filePath, lines);
         }
         catch (Exception e)
         {
-            SetStatusMessage($"Error saving file: {e.Message}");
+            renderer.DrawText(e.ToString(), 0, 0);
         }
     }
 
-    /// <summary>
-    /// Sets a temporary status message to be displayed in the status bar.
-    /// </summary>
-    private void SetStatusMessage(string message)
-    {
-        _statusMessage = message;
-        _statusMessageTimestamp = DateTime.Now;
-    }
+    // Movement and State
+    public void SetCursorX(int x) { cursorX = x; }
+    public void SetCursorY(int y) { cursorY = y; }
+    public int GetCurrentLineLength() { return lines[cursorY].Length; }
+    public int GetLineCount() { return lines.Count; }
+
+    // Editing
+    public void Quit() { isRunning = false; }
 }
