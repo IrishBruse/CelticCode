@@ -252,7 +252,11 @@ public class PieceTable
     public int GetOffsetAtLine(int targetLine)
     {
         if (targetLine == 0) return 0;
-        if (root != null && targetLine >= root.LF) return root.Size;
+        // If the requested line is greater than the number of newline characters,
+        // return the end of buffer. Using `>` here (not `>=`) allows requesting
+        // the last line (which equals `root.LF`) to be resolved correctly to
+        // the start of that last line instead of the end of the buffer.
+        if (root != null && targetLine > root.LF) return root.Size;
 
         Node? current = root;
         int currentLineOffset = 0;

@@ -205,7 +205,11 @@ public class Editor : IDisposable
                 {
                     // If the cursor is on the virtual line past the last newline,
                     // insert a newline first so typing creates a new physical line.
-                    if (cursor.Y >= buffer.LineCount)
+                    // Use `>` here: when `cursor.Y == buffer.LineCount` that refers
+                    // to the existing last line (which can be empty if the file
+                    // ends with a trailing newline). Only insert when the cursor
+                    // is strictly beyond the last existing line.
+                    if (cursor.Y > buffer.LineCount)
                     {
                         int newlineOffset = buffer.GetOffsetAtLine(cursor.Y);
                         buffer.Insert(newlineOffset, "\n");

@@ -4,5 +4,6 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="CelticCode.Tests/CelticCode.Tests.csproj" />
   <Project Path="CelticCode/CelticCode.csproj" />
 </Solution>
