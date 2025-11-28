@@ -1,6 +1,9 @@
 namespace CelticCode;
 
+using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 #pragma warning disable SYSLIB1054
 
@@ -15,10 +18,20 @@ public static partial class LinuxConsoleResize
     private const int SA_RESTART = 0x10000000;
 
     [DllImport("libc", SetLastError = true)]
-    private static extern int sigaction(
-        int signum,
-        ref SigAction action,
-        IntPtr oldAction);
+    private static extern int sigaction(int signum, ref SigAction action, IntPtr oldAction);
+
+#pragma warning disable CS0649
+    private struct Winsize
+    {
+        public ushort Row;
+        public ushort Col;
+        public ushort XPixel;
+        public ushort YPixel;
+    }
+#pragma warning restore CS0649
+
+    [DllImport("libc")]
+    private static extern int ioctl(int fd, ulong request, out Winsize win);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SigAction
@@ -58,8 +71,7 @@ public static partial class LinuxConsoleResize
         {
             _ = ThreadPool.QueueUserWorkItem(static _ =>
             {
-                int width = Console.WindowWidth;
-                int height = Console.WindowHeight;
+                Process.Start(new ProcessStartInfo("stty", "size") { RedirectStandardOutput = true })!.WaitForExit();
 
                 Resized?.Invoke();
             });

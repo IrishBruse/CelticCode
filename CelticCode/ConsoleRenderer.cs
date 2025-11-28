@@ -1,5 +1,6 @@
 namespace CelticCode;
 
+using System;
 using CelticCode.Api;
 
 public class ConsoleRenderer : IRenderer

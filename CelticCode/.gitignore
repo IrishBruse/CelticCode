@@ -1,3 +1,5 @@
 bin/
 obj/
 console.log
+test.txt
+tmp/

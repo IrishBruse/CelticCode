@@ -4,6 +4,9 @@ global using static Globals;
 
 #pragma warning disable CA1050
 
+using System;
+using System.IO;
+
 public static class Globals
 {
     private static readonly string LogFilePath = "console.log";
@@ -16,9 +19,6 @@ public static class Globals
         {
             File.AppendAllText(LogFilePath, text.ToString() + Environment.NewLine);
         }
-        catch
-        {
-            // Optionally handle errors (e.g., permissions)
-        }
+        catch { }
     }
 }
